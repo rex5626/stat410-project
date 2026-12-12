@@ -1,0 +1,136 @@
+---
+title: "STAT410 Final Project"
+format: html
+editor: visual
+---
+
+## Load Data
+
+```{r}
+library(dplyr)
+library(readxl)
+
+retail <- read_xlsx("Online Retail.xlsx")
+```
+
+Filter data and Select Variables
+
+```{r}
+# Keep valid purchases from April through September 2011
+purchases <- retail %>%
+  select(InvoiceNo, InvoiceDate, CustomerID, Quantity, UnitPrice) %>%
+  mutate(purchase_date = as.Date(InvoiceDate)) %>%
+  filter(
+    !is.na(CustomerID),
+    !grepl("^C", InvoiceNo, ignore.case = TRUE),
+    Quantity > 0,
+    UnitPrice > 0,
+    purchase_date >= as.Date("2011-04-01"),
+    purchase_date < as.Date("2011-10-01")
+  ) %>%
+  mutate(line_amount = Quantity * UnitPrice)
+
+# Purchase for individual customers in Apr-Jun
+apr_jun <- purchases %>%
+  filter(purchase_date < as.Date("2011-07-01")) %>%
+  group_by(CustomerID) %>%
+  summarise(x = sum(line_amount), .groups = "drop")
+
+# Purchase for individual customers in Jul-Sep
+jul_sep <- purchases %>%
+  filter(purchase_date >= as.Date("2011-07-01")) %>%
+  group_by(CustomerID) %>%
+  summarise(y = sum(line_amount), .groups = "drop")
+
+# Keep all Apr–Jun customers and set y to zero for those
+# with no valid purchases from Jul-Sep
+population <- apr_jun %>%
+  left_join(jul_sep, by = "CustomerID") %>%
+  mutate(y = coalesce(y, 0))
+
+# Calculate the population size, spending totals, and Pearson correlation
+N <- nrow(population)
+t_x <- sum(population$x)
+t_y <- sum(population$y)
+r_xy <- cor(population$x, population$y)
+
+```
+
+Sample with SRSWOR and Predict with each Estimates
+
+```{r}
+# Set sample size, number of simulations, and random seed
+n <- 100
+B <- 50000
+set.seed(410)
+
+# Draw one SRSWOR sample per simulation and calculate all three estimates
+estimates <- replicate(B, {
+  sample_ids <- sample.int(N, size = n, replace = FALSE)
+  sample_data <- population[sample_ids, ]
+  
+  x_bar <- mean(sample_data$x)
+  y_bar <- mean(sample_data$y)
+  
+  # Simple expansion estimator
+  t_srs <- N * y_bar
+  
+  # Ratio estimator using the known population total of x
+  t_ratio <- (y_bar / x_bar) * t_x
+  
+  # Regression estimator using the slope fitted to the sample
+  b_hat <- cov(sample_data$x, sample_data$y) / var(sample_data$x)
+  t_reg <- N * y_bar + b_hat * (t_x - N * x_bar)
+  
+  c(
+    "Simple expansion" = t_srs,
+    "Ratio" = t_ratio,
+    "Regression" = t_reg
+  )
+})
+
+# Calculate the empirical mean, bias, and variance of each estimator
+emp_mean <- rowMeans(estimates)
+emp_bias <- emp_mean - t_y
+emp_var <- apply(estimates, 1, var)
+
+# Display results in table
+results <- data.frame(
+  Estimator = rownames(estimates),
+  Mean_Estimate = unname(emp_mean),
+  Bias = unname(emp_bias),
+  Variance = unname(emp_var)
+)
+
+print(t_y)
+print(results, row.names = FALSE)
+```
+
+```{r}
+# Calculate the common variance factor under SRSWOR
+variance_factor <- N^2 * (1 - n / N) / n
+
+# Calculate the population ratio and regression slope
+R_pop <- t_y / t_x
+b_pop <- cov(population$x, population$y) / var(population$x)
+
+# Calculate the exact variance for simple expansion
+# and the first-order approximations for ratio and regression
+theory_var <- c(
+  "Simple expansion" = variance_factor * var(population$y),
+  "Ratio" = variance_factor * var(population$y - R_pop * population$x),
+  "Regression" = variance_factor * var(population$y - b_pop * population$x)
+)
+
+# Match each theoretical variance to its estimator in the results table
+results$Theoretical_Variance <-
+  unname(theory_var[as.character(results$Estimator)])
+
+print(results, row.names = FALSE)
+```
+
+```{r}
+# Rank the estimators from smallest to largest variance
+results$Estimator[order(results$Theoretical_Variance)]
+results$Estimator[order(results$Variance)]
+```
